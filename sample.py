@@ -1,4 +1,4 @@
-"""GufoFAQ API 範例程式：以 API 金鑰呼叫資料上傳 API（含 QA 集）與文字萃取 API。
+"""GufoFAQ API 範例程式：以 API 金鑰呼叫資料上傳 API（含 QA 集）、文字萃取 API、術語表與別名表 API。
 
 使用方式比照舊版範例：在最下面「主程式」區塊解除想執行那一段的註解，再執行
     pip install -r requirements.txt
@@ -283,6 +283,96 @@ def extract_country_or_time(text: str, mode: int, time_reference: str | None = N
     print(f"時間: {result['time']}")
 
 
+# ── 3. 術語表與別名表 API ────────────────────────────────────────────────
+def list_tables(kind: str) -> None:
+    """列出表與編號。kind："glossaries"＝術語表、"aliases"＝別名表，兩種各自編號。"""
+    resp = session.get(f"{BASE_URL}/api/v1/{kind}", headers=api_key_headers(), timeout=TIMEOUT)
+    if not resp.ok:
+        print_error(resp)
+        return
+    for t in resp.json():
+        print(f"id={t['id']}  name={t['name']}  筆數={t['entry_count']}  更新時間={t['updated_at']}")
+
+
+def backup_table(kind: str, table_id: int, path: str) -> None:
+    """把整張表的內容存成 json 檔。上傳沒有還原功能，第一次上傳前請先存一份。"""
+    resp = session.get(f"{BASE_URL}/api/v1/{kind}/{table_id}/entries", headers=api_key_headers(), timeout=TIMEOUT)
+    if not resp.ok:
+        print_error(resp)
+        return
+    data = resp.json()
+    Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"已存檔：{data['name']}  {len(data['entries'])} 筆 → {path}")
+
+
+def import_table(
+    kind: str,
+    table_id: int,
+    path: str,
+    columns: dict,
+    expected_name: str | None = None,
+    dry_run: bool = False,
+    max_removal_ratio: float | None = None,
+    allow_mass_removal: bool = False,
+    sheet_name: str | None = None,
+    header_rows: int = 1,
+) -> None:
+    """上傳完整的一份 Excel，整張取代。**檔案裡沒有的會被刪除**；內容相同時不會寫入。
+
+    columns：術語表 {"term_col": 詞條欄名, "definition_col": 定義欄名}；
+             別名表 {"canonical_col": 標準詞欄名, "alias_col": 別名欄名}（一列一個別名）。
+    expected_name：表名不符就拒收，避免編號填錯蓋掉別張表，建議都帶。
+    dry_run：只比對、不寫入。
+    """
+    form = {
+        **columns,
+        "dry_run": "true" if dry_run else "false",
+        "allow_mass_removal": "true" if allow_mass_removal else "false",
+        "header_rows": str(header_rows),
+    }
+    if expected_name:
+        form["expected_name"] = expected_name
+    if max_removal_ratio is not None:
+        form["max_removal_ratio"] = str(max_removal_ratio)
+    if sheet_name:
+        form["sheet_name"] = sheet_name
+
+    with open(path, "rb") as fh:
+        resp = session.post(
+            f"{BASE_URL}/api/v1/{kind}/{table_id}/import",
+            data=form,
+            files={"file": (Path(path).name, fh)},
+            headers=api_key_headers(),
+            timeout=TIMEOUT,
+        )
+    if not resp.ok:
+        print_error(resp)
+        # 內容不合格時，detail 會帶 rows（是哪幾列，含表頭列數）
+        try:
+            rows = resp.json().get("detail", {}).get("rows")
+        except (ValueError, AttributeError):
+            rows = None
+        if rows:
+            print(f"  有問題的列：{rows}")
+        return
+
+    data = resp.json()
+    changes = data["changes"]
+    state = "試跑，沒有寫入" if data["dry_run"] else ("已寫入" if data["written"] else "內容相同，沒有寫入")
+    print(f"{data['name']}：{state}")
+    print(f"  新增 {changes['added']}、刪除 {changes['removed']}、"
+          f"修改 {changes['modified']}、未變 {changes['unchanged']}")
+    for label, key in (("新增", "added_items"), ("刪除", "removed_items"), ("修改", "modified_items")):
+        if changes[key]:
+            # 術語表是詞條；別名表是 {"canonical": ..., "alias": ...}
+            items = [i if isinstance(i, str) else f"{i['canonical']}←{i['alias']}" for i in changes[key]]
+            print(f"  {label}：{'、'.join(items)}")
+    if changes["truncated"]:
+        print("  （清單每類最多列 500 個，超過的沒有列出）")
+    if "mass_removal" in data["blocked_by"]:
+        print("  注意：刪除比例超過門檻，正式上傳會被擋下")
+
+
 # ── 主程式 ───────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     # 主程式（資料上傳 - 列出資料集）
@@ -372,4 +462,20 @@ if __name__ == "__main__":
     # 主程式（文字萃取 - Mode 3：同時萃取國家和時間）
     # ----------------------------------------------------------
     # extract_country_or_time("2024年3月15日，美國總統在白宮發表演說", 3)
+    # ----------------------------------------------------------
+
+    # 主程式（術語表與別名表 - 查編號與備份）
+    # ----------------------------------------------------------
+    # list_tables("glossaries")  # 術語表
+    # list_tables("aliases")  # 別名表
+    # backup_table("glossaries", 12, "聯絡電話_備份.json")
+    # ----------------------------------------------------------
+
+    # 主程式（術語表與別名表 - 整份上傳）
+    # ----------------------------------------------------------
+    # 先帶 dry_run=True 看差異，沒問題再拿掉
+    # import_table("glossaries", 12, "聯絡電話.xlsx",
+    #              {"term_col": "詞條", "definition_col": "定義"}, expected_name="聯絡電話", dry_run=True)
+    # import_table("aliases", 5, "貨品俗稱.xlsx",
+    #              {"canonical_col": "標準詞", "alias_col": "別名"}, expected_name="貨品俗稱", dry_run=True)
     # ----------------------------------------------------------
