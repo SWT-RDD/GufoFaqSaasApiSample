@@ -1,4 +1,4 @@
-"""GufoFAQ API 範例程式：以 API 金鑰呼叫資料上傳 API（含 QA 集）、文字萃取 API、術語表與別名表 API。
+"""GufoFAQ API 範例程式：資料上傳 API（含 QA 集）、文字萃取 API、術語表與別名表 API、對話 API。
 
 使用方式比照舊版範例：在最下面「主程式」區塊解除想執行那一段的註解，再執行
     pip install -r requirements.txt
@@ -16,6 +16,10 @@ import requests
 # ── 共用設定 ─────────────────────────────────────────────────────────────
 BASE_URL = "https://your-host"  # 請在此替換成貴單位使用的網址（結尾不要加 /）
 API_KEY = "your_api_key"  # 請在此替換成你的 API 金鑰（後台「設定 → 萃取 API 金鑰」）
+
+# 對話 API 用的是另一種金鑰（後台「設定 → 嵌入金鑰管理」），只用前三組 API 的話不用填
+EMBED_KEY = "your_embed_key"  # 請在此替換成你的嵌入金鑰
+EMBED_ORIGIN = "https://www.example.com"  # 請在此替換成該金鑰「允許網域」的其中一個
 
 # 如果碰到 SSL 憑證問題（例如測試環境的自簽憑證），可以暫時改成 False
 VERIFY_TLS = True
@@ -374,6 +378,85 @@ def import_table(
 
 
 # ── 主程式 ───────────────────────────────────────────────────────────────
+# ── 對話 ─────────────────────────────────────────────────────────────────
+def embed_headers() -> dict:
+    """對話 API 的標頭。從伺服器端呼叫要自己帶 Origin，值必須是嵌入金鑰的允許網域之一。"""
+    return {"X-Widget-Token": EMBED_KEY, "Origin": EMBED_ORIGIN}
+
+
+def ask_stream(query: str, room_ref: str | None = None) -> dict | None:
+    """串流問答：邊收邊印。回傳 answer／sources／log_ref／room_ref；失敗回傳 None。
+
+    room_ref 帶上一題回傳的值就能接續對話，不帶則是新對話。
+    """
+    with session.post(
+        f"{BASE_URL}/api/public/ask",
+        headers=embed_headers(),
+        json={"query": query, "room_ref": room_ref},
+        stream=True,
+        timeout=TIMEOUT,
+    ) as resp:
+        # 還沒開始回答就失敗時，回的是一般 JSON，不是串流
+        if not resp.ok or "text/event-stream" not in resp.headers.get("Content-Type", ""):
+            print_error(resp)
+            return None
+
+        answer, info = "", {}
+        for line in resp.iter_lines():
+            if not line.startswith(b"data:"):
+                continue
+            chunk = json.loads(line[len(b"data:") :].decode("utf-8"))
+            kind = chunk.get("chunk_type")
+            if kind == "message":
+                answer += chunk["content"]
+                print(chunk["content"], end="", flush=True)
+            elif kind == "chat_room":
+                info = chunk["data"]
+            elif kind == "error":  # 串流開始後才出錯：HTTP 已經是 200，只能從這裡得知
+                print(f"\n回答中斷：{chunk['content']}")
+                return None
+        print()
+
+    for source in info.get("search_results") or []:
+        print(f"  [{source['source_no']}] {source.get('doc_name')}")
+    return {
+        "answer": answer,
+        "sources": info.get("search_results") or [],
+        "log_ref": info.get("log_ref"),
+        "room_ref": info.get("room_ref"),
+    }
+
+
+def ask_once(query: str, room_ref: str | None = None) -> dict | None:
+    """一次回傳問答：等處理完才回傳，格式同 ask_stream，sources 另外帶來源內容（document）。"""
+    resp = session.post(
+        f"{BASE_URL}/api/public/faq",
+        headers=embed_headers(),
+        json={"query": query, "room_ref": room_ref},
+        timeout=TIMEOUT,
+    )
+    if not resp.ok:
+        print_error(resp)
+        return None
+    data = resp.json()
+    print(data["answer"])
+    return data
+
+
+def rate_answer(log_ref: str, rating: str, feedback: str | None = None) -> None:
+    """評分：rating 是 "up"（好評）或 "down"（負評），log_ref 是問答回傳的值。"""
+    resp = session.post(
+        f"{BASE_URL}/api/public/rating/{log_ref}",
+        headers=embed_headers(),
+        json={"rating": rating, "feedback": feedback},
+        timeout=TIMEOUT,
+    )
+    if resp.ok:
+        print("評分成功")
+    else:
+        print_error(resp)
+
+
 if __name__ == "__main__":
     # 主程式（資料上傳 - 列出資料集）
     # ----------------------------------------------------------
@@ -478,4 +561,18 @@ if __name__ == "__main__":
     #              {"term_col": "詞條", "definition_col": "定義"}, expected_name="聯絡電話", dry_run=True)
     # import_table("aliases", 5, "貨品俗稱.xlsx",
     #              {"canonical_col": "標準詞", "alias_col": "別名"}, expected_name="貨品俗稱", dry_run=True)
+    # ----------------------------------------------------------
+
+    # 主程式（對話 - 串流問答、接續對話、評分）
+    # ----------------------------------------------------------
+    # 要先填好檔案開頭的 EMBED_KEY 和 EMBED_ORIGIN。每問一題都會扣問答次數
+    # first = ask_stream("請問服務時間？")
+    # if first:
+    #     ask_stream("那假日呢？", room_ref=first["room_ref"])  # 接續上一題
+    #     rate_answer(first["log_ref"], "up", "回答很清楚")
+    # ----------------------------------------------------------
+
+    # 主程式（對話 - 一次回傳問答）
+    # ----------------------------------------------------------
+    # ask_once("請問服務時間？")
     # ----------------------------------------------------------
