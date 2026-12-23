@@ -24,18 +24,25 @@
   - [3-3. 上傳術語表](#3-3-上傳術語表)：`POST /api/v1/glossaries/{table_id}/import`
   - [3-4. 上傳別名表](#3-4-上傳別名表)：`POST /api/v1/aliases/{table_id}/import`
   - [3-5. 上傳規則與回應](#3-5-上傳規則與回應)（新增／修改／刪除的判斷、大量刪除防呆、錯誤列表）
+- [4. 對話 API](#4-對話-api)
+  - [4-1. 嵌入金鑰](#4-1-嵌入金鑰)
+  - [4-2. 串流問答](#4-2-串流問答)：`POST /api/public/ask`（含網頁前端 JavaScript 範例）
+  - [4-3. 一次回傳問答](#4-3-一次回傳問答)：`POST /api/public/faq`
+  - [4-4. 評分、分享、歡迎語](#4-4-評分分享歡迎語)
+  - [4-5. 對話錯誤列表](#4-5-對話錯誤列表)、[4-6. 嵌入小工具](#4-6-嵌入小工具)、[4-7. 與舊版對照](#4-7-與舊版對照)
 
 ---
 
-本文件說明外部程式以 API 金鑰（`X-API-Key`）呼叫的三組 API：
+本文件說明外部程式可以呼叫的四組 API：
 
-| API | 用途 |
-| --- | --- |
-| [資料上傳 API](#1-資料上傳-api) | 建立資料集、上傳結構化資料或檔案、上傳 QA 集、列出與刪除資料 |
-| [文字萃取 API](#2-文字萃取-api國家時間) | 從一段文字萃取國家及／或時間 |
-| [術語表與別名表 API](#3-術語表與別名表-api) | 用 Excel 整份更新術語表、別名表的內容 |
+| API | 用途 | 使用的金鑰 |
+| --- | --- | --- |
+| [資料上傳 API](#1-資料上傳-api) | 建立資料集、上傳結構化資料或檔案、上傳 QA 集、列出與刪除資料 | API 金鑰（`sk_`） |
+| [文字萃取 API](#2-文字萃取-api國家時間) | 從一段文字萃取國家及／或時間 | API 金鑰（`sk_`） |
+| [術語表與別名表 API](#3-術語表與別名表-api) | 用 Excel 整份更新術語表、別名表的內容 | API 金鑰（`sk_`） |
+| [對話 API](#4-對話-api) | 向問答機器人提問、評分、分享 | **嵌入金鑰**（`wgt_`） |
 
-範例程式在 `sample.py`（Python），執行前先 `pip install -r requirements.txt`，再把檔案開頭的網址與 API 金鑰換成你自己的。
+範例程式在 `sample.py`（Python），執行前先 `pip install -r requirements.txt`，再把檔案開頭的網址與金鑰換成你自己的。
 
 ---
 
@@ -45,6 +52,8 @@
 所有 API 都打同一個網域，下文以 `https://<your-host>` 表示，請換成貴單位使用的網址。只支援 HTTPS。
 
 ### 憑證
+> 這一節說明第 1～3 章用的 API 金鑰。第 4 章對話 API 用的是另一種，見[嵌入金鑰](#4-1-嵌入金鑰)。
+
 每個請求都要帶 API 金鑰：
 
 | KEY | VALUE |
@@ -67,7 +76,7 @@ API 金鑰在後台「設定 → 萃取 API 金鑰」產生，只有租戶管理
 ### 請求次數與額度
 | 項目 | 預設值 | 說明 |
 | --- | --- | --- |
-| API 金鑰的請求次數 | 每分鐘 120 次 | 三組 API **共用**；同一個來源 IP、同一個帳號各算一份，超過回 429 |
+| API 金鑰的請求次數 | 每分鐘 120 次 | 第 1～3 章的 API **共用**；同一個來源 IP、同一個帳號各算一份，超過回 429 |
 | 萃取次數 | 每日 100 次 | 每呼叫一次萃取 API 扣一次；**萃取不到或失敗也照扣** |
 | 儲存空間 | 100 MB | 上傳的資料與檔案佔用的空間 |
 
@@ -1091,3 +1100,323 @@ curl -X POST "https://<your-host>/api/v1/aliases/5/import" \
 2. 第一次先帶 `dry_run=true`，確認 `changes` 符合預期再正式上傳。
 3. 每天上傳完整的一份，把回應的 `changes` 記下來。
 4. 上傳後，後台畫面上改過的內容會被檔案蓋掉，**請改在來源端修改**。反過來，後台若有人開著舊畫面再存檔，也會蓋掉剛上傳的內容。
+
+---
+
+## 4. 對話 API
+讓你自己的網頁或程式向問答機器人提問。回答用的資料集、模型、提示詞都由後台「設定 → 對話設定」決定，用的是**前台預設**的設定檔，呼叫時不能指定。
+
+| 做法 | 適合 |
+| --- | --- |
+| [嵌入小工具](#4-6-嵌入小工具) | 網頁要一個現成的對話視窗，不想自己接 API |
+| [串流問答](#4-2-串流問答) | 自己做畫面，答案要逐字顯示 |
+| [一次回傳問答](#4-3-一次回傳問答) | 伺服器端程式，或不需要逐字顯示 |
+
+### 4-1. 嵌入金鑰
+對話 API 用的是**嵌入金鑰**（`wgt_` 開頭），放在 `X-Widget-Token` 標頭。前三章的 API 金鑰（`sk_` 開頭）不能用來對話，會收到 401。
+
+| | 嵌入金鑰 | API 金鑰 |
+| --- | --- | --- |
+| 開頭 | `wgt_` | `sk_` |
+| 標頭 | `X-Widget-Token` | `X-API-Key` |
+| 用途 | 對話 API | 資料上傳、萃取、術語表與別名表 |
+| 能不能放在網頁前端 | 可以，靠允許網域限制 | **不可以** |
+
+產生方式：租戶管理者到後台「設定 → 嵌入金鑰管理」，填名稱與**允許網域**後產生。
+
+允許網域是必填，一行一個，格式是 `https://網域`（可帶埠號），不可以帶路徑。系統用請求的 `Origin` 標頭比對，沒有 `Origin` 時改看 `Referer`：
+
+- **從網頁呼叫**：瀏覽器會自動帶 `Origin`，不用另外處理。網頁的網域要在允許清單裡。可以跨網域呼叫。
+- **從伺服器端呼叫**：要**自己帶 `Origin` 標頭**，值是允許網域的其中一個，否則會收到 403。
+
+撤銷金鑰後，用它的網頁會立即停止回答，而且不能復原，只能換一把新的。
+
+#### 請求次數與額度
+| 項目 | 說明 |
+| --- | --- |
+| 請求次數 | 預設每分鐘 600 次，整個帳號的嵌入金鑰合計，和 API 金鑰的次數分開算。超過回 429 `rate_limited` |
+| 問答次數 | 每問一題扣一次，額度依貴帳號的方案。**開始處理後就算失敗也不退還**，請不要自動連續重試。用完回 429 `quota_exceeded` |
+
+---
+
+### 4-2. 串流問答
+
+#### URL
+Post https://&lt;your-host&gt;/api/public/ask
+
+#### 請求格式
+| KEY | VALUE |
+| --- | --- |
+| Content-Type | application/json |
+| X-Widget-Token | 你的嵌入金鑰 |
+| Origin | 允許網域的其中一個（瀏覽器會自動帶，伺服器端要自己帶） |
+
+#### 請求資料範例
+```json
+{
+  "query": "請問服務時間？",
+  "room_ref": null
+}
+```
+
+| KEY | VALUE | 必填 |
+| --- | --- | --- |
+| query | 問題，不可空白，最多 2000 字 | 是 |
+| room_ref | 接續對話用，填上一題回傳的 `room_ref`。不帶或 `null` 代表開始新對話 | 否 |
+
+只收這兩個欄位，**多帶其他欄位會回 422**。
+
+#### curl 請求範例
+```bash
+curl -N -X POST "https://<your-host>/api/public/ask" \
+  -H "X-Widget-Token: your_embed_key" \
+  -H "Origin: https://www.example.com" \
+  -H "Content-Type: application/json" \
+  --data-binary @question.json
+```
+
+#### 回應資料範例
+成功時 `Content-Type` 是 `text/event-stream`。每筆事件是一行 `data: ` 加 JSON，事件之間隔一個空行：
+
+```
+data: {"chunk_type": "message", "content": "服務時間是", "data": {}}
+
+data: {"chunk_type": "message", "content": "週一至週五 9:00–18:00。[[1]]", "data": {}}
+
+data: {"chunk_type": "chat_room", "content": "", "data": {"search_results": [{"source_no": 1, "doc_name": "服務時間", "data_source": "常見問題.xlsx", "score": 0.92}], "suggest_questions": ["假日有服務嗎？"], "log_ref": "…", "room_ref": "…"}}
+
+data: {"chunk_type": "end", "content": "", "data": {}}
+```
+
+依 `chunk_type` 處理：
+
+| chunk_type | 內容 | 怎麼處理 |
+| --- | --- | --- |
+| message | `content` 是一小段答案 | 依序接起來就是完整答案，格式是 Markdown |
+| chat_room | `data` 是這一題的附帶資料，見下表 | 存下 `log_ref` 和 `room_ref` |
+| end | 結束。答案被內容政策擋下時，`data.blocked` 是 `true` | 可忽略，以連線結束為準 |
+| error | `content` 是錯誤訊息，含關聯編號 | 顯示錯誤。已經收到的答案可能不完整 |
+| status、agent_tool_call、agent_tool_result | 處理進度 | 可忽略 |
+
+請忽略不認得的 `chunk_type` 和欄位，日後可能增加。
+
+`chat_room` 的 `data`：
+
+| KEY | VALUE |
+| --- | --- |
+| room_ref | 接續對話用。下一題放進請求的 `room_ref`，**每次都換成最新的一個** |
+| log_ref | 這一題的代號，[評分](#評分)與[分享](#分享)要用 |
+| search_results | 答案參考的來源，見下表。可能是空的 |
+| suggest_questions | 建議的下一個問題（字串陣列）。後台沒開啟時是空的 |
+| answer_source | `qa_direct` 代表答案直接取自 QA 集；`null` 代表由模型產生 |
+| grounding_no_answer | `true` 代表資料裡找不到答案 |
+
+`search_results` 每一筆：
+
+| KEY | VALUE |
+| --- | --- |
+| source_no | 來源編號，對應答案裡的 `[[1]]` 標記 |
+| doc_name | 文件名稱 |
+| data_source | 來源檔名，可能是空字串 |
+| score | 相關程度分數 |
+
+> 答案裡的 `[[1]]` 是引用標記，數字對應 `source_no`。前端可以換成來源連結；不需要的話請自行移除，不要直接顯示給使用者。
+
+#### 網頁前端範例（JavaScript）
+**不能用 `EventSource`**，它不支援 POST，也不能帶標頭。請用 `fetch` 讀串流：
+
+```javascript
+const BASE_URL = "https://<your-host>";
+const EMBED_KEY = "your_embed_key";
+let roomRef = null; // 接續對話用，開始新對話時設回 null
+
+async function ask(query, onText) {
+  const resp = await fetch(`${BASE_URL}/api/public/ask`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Widget-Token": EMBED_KEY },
+    body: JSON.stringify({ query, room_ref: roomRef }),
+  });
+
+  // 還沒開始回答就失敗時，回的是一般 JSON，不是串流
+  if (!(resp.headers.get("content-type") || "").includes("text/event-stream")) {
+    const body = await resp.json().catch(() => ({}));
+    throw new Error(`HTTP ${resp.status}: ${JSON.stringify(body)}`);
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let answer = "";
+  let info = {};
+
+  const handle = (frame) => {
+    if (!frame.startsWith("data:")) return;
+    const chunk = JSON.parse(frame.slice(5));
+    if (chunk.chunk_type === "message") {
+      answer += chunk.content;
+      onText(answer); // 每收到一段就更新畫面
+    } else if (chunk.chunk_type === "chat_room") {
+      info = chunk.data;
+      if (info.room_ref) roomRef = info.room_ref;
+    } else if (chunk.chunk_type === "error") {
+      throw new Error(chunk.content);
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+    const frames = buffer.split("\n\n");
+    buffer = frames.pop(); // 最後一段可能還沒收完，留到下一次
+    frames.forEach(handle);
+    if (done) break;
+  }
+  if (buffer.trim()) handle(buffer.trim());
+
+  return { answer, sources: info.search_results || [], logRef: info.log_ref };
+}
+```
+
+答案是模型產生的 Markdown，轉成 HTML 顯示前**請先過濾不安全的標籤**，避免 XSS。
+
+---
+
+### 4-3. 一次回傳問答
+處理完才一次回傳，請求格式與[串流問答](#4-2-串流問答)完全相同。回答可能需要數十秒，逾時請設長一點。
+
+#### URL
+Post https://&lt;your-host&gt;/api/public/faq
+
+#### curl 請求範例
+```bash
+curl -X POST "https://<your-host>/api/public/faq" \
+  -H "X-Widget-Token: your_embed_key" \
+  -H "Origin: https://www.example.com" \
+  -H "Content-Type: application/json" \
+  --data-binary @question.json
+```
+
+#### 回應資料範例
+```json
+{
+  "answer": "服務時間是週一至週五 9:00–18:00。[[1]]",
+  "sources": [
+    {
+      "source_no": 1,
+      "doc_name": "服務時間",
+      "data_source": "常見問題.xlsx",
+      "score": 0.92,
+      "document": {"title": "服務時間", "content": "週一至週五 9:00–18:00", "search": "週一至週五 9:00–18:00"}
+    }
+  ],
+  "log_ref": "…",
+  "room_ref": "…"
+}
+```
+
+| KEY | VALUE |
+| --- | --- |
+| answer | 完整答案（Markdown），一樣含 `[[1]]` 引用標記 |
+| sources | 答案參考的來源，欄位同 `search_results` |
+| sources[].document | **只有這支 API 有**：來源的內容。`search` 是命中的那一段原文，其餘是上傳資料時的欄位（`title`、`content`、`note1` 等） |
+| log_ref、room_ref | 同串流問答。可能是 `null` |
+
+這支 API 不回傳建議問題。
+
+> `document` 會包含該筆資料的備註欄。若備註有不想公開的內容，請不要把 `sources` 原樣轉給使用者。
+
+---
+
+### 4-4. 評分、分享、歡迎語
+都要帶 `X-Widget-Token`，網域規則相同。
+
+#### 評分
+Post https://&lt;your-host&gt;/api/public/rating/{log_ref}
+
+```json
+{"rating": "up", "feedback": "回答很清楚"}
+```
+
+| KEY | VALUE | 必填 |
+| --- | --- | --- |
+| rating | `up`（好評）或 `down`（負評） | 是 |
+| feedback | 文字意見，最多 2000 字 | 否 |
+
+HTTP 200 就是成功。
+
+#### 分享
+Post https://&lt;your-host&gt;/api/public/share
+
+```json
+{"log_ref": "…"}
+```
+
+回傳 `{"token": "shr_…"}`，分享網址是 `https://<your-host>/shared/{token}`。**拿到網址的人不用登入就能看到這一題的問題和答案。**同一題重複分享會拿到同一個網址。
+
+#### 歡迎語
+Get https://&lt;your-host&gt;/api/public/welcome
+
+回傳 `{"content": "…"}`，是後台設定的開場白；沒設定時回系統預設的一句。
+
+---
+
+### 4-5. 對話錯誤列表
+開始回答前的錯誤，會回對應的 HTTP 狀態碼和 JSON。串流開始後才出錯時，**HTTP 已經是 200**，要看有沒有 `error` 事件。
+
+| HTTP | Code | 說明 | 建議處理 |
+| --- | --- | --- | --- |
+| 400 | | 對話參照無效：`room_ref` 不正確 | 清掉 `room_ref`，重新開始對話 |
+| 400 | | 檢索過濾條件組不出來 | 請管理者檢查後台的標籤過濾設定 |
+| 401 | | 沒帶嵌入金鑰、金鑰錯誤或已撤銷 | 檢查 `X-Widget-Token` |
+| 403 | | 這個來源網域不在允許清單裡 | 檢查允許網域；伺服器端呼叫檢查 `Origin` |
+| 403 | account_frozen、disclaimer_required、subscription_expired | 帳號目前不能使用，見[共通錯誤列表](#共通錯誤列表) | 請管理者處理 |
+| 403 | tenant_feature_disabled | 帳號沒有開通問答功能（分享則是沒有開通歷史紀錄） | 請管理者處理 |
+| 404 | | 評分、分享：`log_ref` 不正確 | 使用該題回傳的 `log_ref` |
+| 409 | no indexes | 帳號還沒有任何資料集 | 請管理者建立資料集 |
+| 409 | no datasets selected | 前台預設的設定檔沒有選任何資料集 | 請管理者到「對話設定」選資料集 |
+| 409 | chat_config_rejected | 對話設定有欄位不合法，訊息會指出是哪一欄 | 請管理者修正後重新儲存 |
+| 409 | upstream_rejected | 只有一次回傳問答：這個請求無法處理 | 清掉 `room_ref` 再試一次，仍失敗請回報 |
+| 422 | | 問題空白、超過 2000 字，或帶了不支援的欄位 | 修正請求 |
+| 429 | rate_limited | 請求太頻繁 | 依 `Retry-After` 秒數等待後重試 |
+| 429 | quota_exceeded | 問答次數用完 | **重試沒有用**，請管理者處理 |
+| 429 | upstream_rate_limited | 只有一次回傳問答：系統當日用量已滿 | 稍後再試 |
+| 502 | chat_error 或無 | 背景系統失敗 | 稍後再試，持續發生請提供關聯編號回報 |
+| 503 | upstream_unavailable 或無 | 背景系統暫時連不上 | 依 `Retry-After` 秒數等待後重試 |
+
+---
+
+### 4-6. 嵌入小工具
+不想自己接 API 時，在網頁的 `</body>` 前貼上這一行，就會出現完整的對話視窗：
+
+```html
+<script src="https://<your-host>/widget.js" data-widget-token="your_embed_key" defer></script>
+```
+
+| 屬性 | 說明 | 必填 |
+| --- | --- | --- |
+| data-widget-token | 嵌入金鑰。網頁的網域要在允許清單裡 | 是 |
+| data-title | 視窗標題 | 否 |
+| data-lang | 介面語言：`en` 是英文，其他值或不填是繁體中文 | 否 |
+
+網站若有設定 CSP（內容安全政策），要允許從 `https://<your-host>` 載入程式並連線。
+
+---
+
+### 4-7. 與舊版對照
+舊版的 `CompletionBot` 對話 API **不能只換金鑰**，網址、請求和回應格式都不同。
+
+| | 舊版 | 新版 |
+| --- | --- | --- |
+| 金鑰 | `ApiKey`，放在請求內容，和上傳共用一把 | 嵌入金鑰，放在 `X-Widget-Token` 標頭，另有允許網域 |
+| 請求格式 | 表單欄位 `jsonChatRoomVM`，裡面是 JSON 字串 | 直接送 JSON |
+| 問題 | `ChatLogs` 最後一筆的 `HumanContent` | `query` |
+| 問題長度 | 3～3000 字 | 1～2000 字 |
+| 接續對話 | `LogChatLogHistorySN`（數字） | `room_ref`（字串，每次換成最新的） |
+| 串流問答 | 兩步：POST `SimplifiedStreamingFAQ` 取得編號，再 GET `SimplifiedStreamingFAQ/{編號}` | 一步：POST `/api/public/ask` |
+| 串流內容 | 每筆是一段文字，以 `"[END]"` 結束 | 每筆是 JSON 事件，連線結束就是結束 |
+| 一次回傳 | `SimplifiedFAQ`，答案在 `JsonData` 裡的 `ChatLogs` 最後一筆 `AIContent` | `/api/public/faq` 的 `answer` |
+| 答案格式 | `ResponseFormat` 可選 Markdown 或 HTML | 只有 Markdown |
+| 來源 | `RequireSearchResults` 設為 1 才回 `SearchResults` | 固定回傳；要來源內文請用 `/api/public/faq` |
+| 指定資料集或設定檔 | `jsonFolders`、`jsonCollections`、`SettingProfileSN` | 不能指定，由後台前台預設的設定檔決定 |
+| 評分 | PATCH `SimplifiedRating`，`RatingType` 1 好評、2 負評、3 無意見 | POST `/api/public/rating/{log_ref}`，`up`、`down`，沒有無意見 |
+| 錯誤 | 多半是 HTTP 400 加數字代碼 | 依狀態碼區分，見[對話錯誤列表](#4-5-對話錯誤列表) |
