@@ -83,7 +83,7 @@ API 金鑰在後台「設定 → 萃取 API 金鑰」產生，只有租戶管理
 以上是新帳號的預設值，實際數字以貴帳號的方案為準。每日額度以台北時間換日。
 
 ### 回應錯誤處理
-每個回應都帶 `X-Correlation-ID` 標頭（關聯編號），回報問題時請一併提供。
+回應帶有 `X-Correlation-ID` 標頭（關聯編號）時，回報問題請一併提供。
 
 錯誤訊息的語言跟著帳號的介面語言（繁體中文或英文）；金鑰錯誤這類還認不出帳號的錯誤，一律是繁體中文。
 
@@ -651,7 +651,6 @@ curl -X POST "https://<your-host>/api/v1/datasets/5/qa/import" \
   "replaced_file_id": 68,
   "task_id": "…",
   "sync_state": {"state": "pending", "indexed_count": null, "failed_count": null, "reason": null},
-  "label_sync_warning": null,
   "row_changes": {
     "added": 1, "removed": 1, "modified": 1, "unchanged": 4,
     "added_ids": ["K7"], "removed_ids": ["K6"], "modified_ids": ["K1"],
@@ -718,7 +717,7 @@ curl -X POST "https://<your-host>/api/v1/datasets/5/qa/import" \
 | failed_count | 失敗的文件數；`null` 代表還不知道 |
 | reason | `failed`／`unknown` 時的說明 |
 
-> 目前沒有事後查詢處理狀態的 API。資料需要重送時請帶 `external_key`，重送只會取代舊版，不會多出一份。
+> `sync_state` 只在上傳的回應裡提供。資料需要重送時請帶 `external_key`，重送只會取代舊版，不會多出一份。
 
 ---
 
@@ -855,7 +854,6 @@ curl -X POST "https://<your-host>/api/extract/country-or-time" \
 | 400 | | mode 必須為 1(國家)/2(時間)/3(兩者) | |
 | 400 | | time_reference 為 201 字，超過上限 200… | |
 | 429 | extraction_exceeded | 萃取次數不足 | 本期萃取次數用完，回應是 `{"error": "萃取次數不足", "code": "extraction_exceeded"}`，**沒有 `Retry-After`** |
-| 503 | | 萃取服務未設定（缺 OPENAI_API_KEY） | 服務端尚未設定，請聯絡我們 |
 | 500 | | `Internal Server Error`（純文字） | 萃取過程失敗，請稍後重試 |
 
 ### 注意事項
@@ -1198,7 +1196,7 @@ data: {"chunk_type": "end", "content": "", "data": {}}
 | error | `content` 是錯誤訊息，含關聯編號 | 顯示錯誤。已經收到的答案可能不完整 |
 | status、agent_tool_call、agent_tool_result | 處理進度 | 可忽略 |
 
-請忽略不認得的 `chunk_type` 和欄位，日後可能增加。
+請忽略不認得的 `chunk_type` 和欄位。
 
 `chat_room` 的 `data`：
 
@@ -1221,7 +1219,7 @@ data: {"chunk_type": "end", "content": "", "data": {}}
 | score | 相關程度分數 |
 | document_id | 文件編號（64 字元的字串），可用來辨識是不是同一份文件 |
 | chunk_index | 命中這份文件的第幾段，從 0 開始 |
-| search_mode | 這次使用的檢索方式，例如 `hybrid`，除錯用。前端請不要依它的值寫判斷 |
+| search_mode | 這次使用的檢索方式，例如 `hybrid`。請不要依它的值寫判斷 |
 | last_modified | 這筆資料的更新時間，ISO 8601 格式、含時區。可能是 `null` |
 
 > 本章的回應範例只列出前四個欄位，實際回應每筆都會有上面這些欄位。用不到的可以忽略。
@@ -1404,7 +1402,14 @@ Get https://&lt;your-host&gt;/api/public/welcome
 | data-title | 視窗標題 | 否 |
 | data-lang | 介面語言：`en` 是英文，其他值或不填是繁體中文 | 否 |
 
-網站若有設定 CSP（內容安全政策），要允許從 `https://<your-host>` 載入程式並連線。
+網站若有設定 CSP（內容安全政策），要加上下列來源，否則視窗的樣式或圖示會被瀏覽器擋下：
+
+| 指令 | 要允許的來源 |
+| --- | --- |
+| script-src | `https://<your-host>` |
+| connect-src | `https://<your-host>` |
+| img-src | `https://<your-host>`、`data:` |
+| style-src | `'unsafe-inline'` |
 
 ---
 
