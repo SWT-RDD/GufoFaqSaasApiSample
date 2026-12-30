@@ -1,4 +1,4 @@
-"""GufoFAQ API 範例程式：資料上傳 API（含 QA 集）、文字萃取 API、術語表與別名表 API、對話 API。
+"""GufoFAQ API 範例程式：資料上傳 API（含 QA 集）、文字萃取 API、術語表與別名表 API、對話 API、歷史對話下載 API。
 
 使用方式比照舊版範例：在最下面「主程式」區塊解除想執行那一段的註解，再執行
     pip install -r requirements.txt
@@ -17,7 +17,7 @@ import requests
 BASE_URL = "https://your-host"  # 請在此替換成貴單位使用的網址（結尾不要加 /）
 API_KEY = "your_api_key"  # 請在此替換成你的 API 金鑰（後台「設定 → 萃取 API 金鑰」）
 
-# 對話 API 用的是另一種金鑰（後台「設定 → 嵌入金鑰管理」），只用前三組 API 的話不用填
+# 對話 API 用的是另一種金鑰（後台「設定 → 嵌入金鑰管理」），不用對話 API 的話不用填
 EMBED_KEY = "your_embed_key"  # 請在此替換成你的嵌入金鑰
 EMBED_ORIGIN = "https://www.example.com"  # 請在此替換成該金鑰「允許網域」的其中一個
 
@@ -457,6 +457,48 @@ def rate_answer(log_ref: str, rating: str, feedback: str | None = None) -> None:
         print_error(resp)
 
 
+# ── 5. 歷史對話下載 API ──────────────────────────────────────────────────
+def export_history(start_time: str, end_time: str, path: str, fmt: str = "jsonl", **filters: str) -> bool:
+    """下載一段時間的歷史對話並存檔，成功回傳 True。
+
+    start_time、end_time：ISO 時間，請寫上時區（例如 2026-12-01T00:00:00+08:00），沒寫會當成 UTC。
+    fmt：jsonl（給程式讀）、csv、xlsx。
+    filters：選填的篩選條件 keyword、tag、rating_type、answer_source。
+    """
+    params = {"start_time": start_time, "end_time": end_time, "format": fmt, **filters}
+    # 用 params 帶參數，時間裡的「+」才會正確編碼；檔案可能很大，用 stream 邊收邊存
+    with session.get(
+        f"{BASE_URL}/api/v1/history/export",
+        params=params,
+        headers=api_key_headers(),
+        timeout=TIMEOUT,
+        stream=True,
+    ) as resp:
+        if not resp.ok:
+            print_error(resp)
+            return False
+        # 先寫到暫存檔，收完才改名：中途斷線時不會留下一份看起來完整的檔案
+        part = Path(f"{path}.part")
+        with part.open("wb") as f:
+            for chunk in resp.iter_content(chunk_size=65536):
+                f.write(chunk)
+        part.replace(path)
+    print(f"已存檔：{path}（{Path(path).stat().st_size:,} bytes）")
+    return True
+
+
+def read_history(path: str) -> list[dict]:
+    """讀 jsonl 檔，一則問答一個 dict。檔案不完整時丟出錯誤，避免把缺漏的資料當成全部。"""
+    logs = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            row = json.loads(line)
+            if row.get("truncated"):
+                raise ValueError("超過筆數上限，資料不完整，請縮小時間區間重新下載")
+            logs.append(row)
+    return logs
+
+
 if __name__ == "__main__":
     # 主程式（資料上傳 - 列出資料集）
     # ----------------------------------------------------------
@@ -575,4 +617,14 @@ if __name__ == "__main__":
     # 主程式（對話 - 一次回傳問答）
     # ----------------------------------------------------------
     # ask_once("請問服務時間？")
+    # ----------------------------------------------------------
+
+    # 主程式（歷史對話下載）
+    # ----------------------------------------------------------
+    # if export_history("2026-12-01T00:00:00+08:00", "2026-12-07T23:59:59+08:00", "history.jsonl"):
+    #     for log in read_history("history.jsonl"):
+    #         print(log["id"], log["human_time"], log["human_content"][:30], log["rating_type"])
+    # 只要倒讚的，存成 Excel：
+    # export_history("2026-12-01T00:00:00+08:00", "2026-12-07T23:59:59+08:00", "倒讚.xlsx",
+    #                fmt="xlsx", rating_type="negative")
     # ----------------------------------------------------------
